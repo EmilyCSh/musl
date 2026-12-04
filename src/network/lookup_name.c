@@ -187,12 +187,23 @@ static int name_from_dns(struct address buf[static MAXADDRS], char canon[static 
 	return EAI_NODATA;
 }
 
+static int name_from_dnssd_or_dns(struct address buf[static MAXADDRS], char canon[static 256], const char *name, int family, const struct resolvconf *conf, int *no_dnssd)
+{
+	if (!*no_dnssd) {
+		int cnt = __dnssd_lookup_name(buf, canon, name, family, conf);
+		if (cnt != DNSSD_UNAVAILABLE) return cnt;
+		*no_dnssd = 1;
+	}
+	return name_from_dns(buf, canon, name, family, conf);
+}
+
 static int name_from_dns_search(struct address buf[static MAXADDRS], char canon[static 256], const char *name, int family)
 {
 	char search[256];
 	struct resolvconf conf;
 	size_t l, dots;
 	char *p, *z;
+	int no_dnssd = 0;
 
 	if (__get_resolv_conf(&conf, search, sizeof search) < 0) return -1;
 
@@ -222,13 +233,13 @@ static int name_from_dns_search(struct address buf[static MAXADDRS], char canon[
 		if (z-p < 256 - l - 1) {
 			memcpy(canon+l+1, p, z-p);
 			canon[z-p+1+l] = 0;
-			int cnt = name_from_dns(buf, canon, canon, family, &conf);
+			int cnt = name_from_dnssd_or_dns(buf, canon, canon, family, &conf, &no_dnssd);
 			if (cnt) return cnt;
 		}
 	}
 
 	canon[l] = 0;
-	return name_from_dns(buf, canon, name, family, &conf);
+	return name_from_dnssd_or_dns(buf, canon, name, family, &conf, &no_dnssd);
 }
 
 static const struct policy {

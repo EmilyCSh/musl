@@ -52,4 +52,11 @@ hidden int __res_msend_rc(int, const unsigned char *const *, const int *, unsign
 
 hidden int __dns_parse(const unsigned char *, int, int (*)(void *, int, const void *, int, const void *, int), void *);
 
+/* Returned by the __dnssd_* hooks when mDNSResponder can't be used and the
+ * caller must fall back to the built-in resolver. */
+#define DNSSD_UNAVAILABLE (-1000)
+
+hidden int __dnssd_lookup_name(struct address buf[static MAXADDRS], char canon[static 256], const char *name, int family, const struct resolvconf *conf);
+hidden int __dnssd_res_send(const unsigned char *, int, unsigned char *, int);
+
 #endif

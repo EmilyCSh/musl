@@ -1,5 +1,6 @@
 #include <resolv.h>
 #include <string.h>
+#include "lookup.h"
 
 int __res_send(const unsigned char *msg, int msglen, unsigned char *answer, int anslen)
 {
@@ -10,6 +11,8 @@ int __res_send(const unsigned char *msg, int msglen, unsigned char *answer, int 
 		if (r >= 0) memcpy(answer, buf, r < anslen ? r : anslen);
 		return r;
 	}
+	r = __dnssd_res_send(msg, msglen, answer, anslen);
+	if (r != DNSSD_UNAVAILABLE) return r;
 	r = __res_msend(1, &msg, &msglen, &answer, &anslen, anslen);
 	return r<0 || !anslen ? -1 : anslen;
 }

@@ -52,6 +52,7 @@ jobs:
           MUSL_ARCH: ${{ matrix.arch }}
           CONFIGURE_ARGS: ${{ matrix.configuration.args }}
           MALLOC_ARGS: ${{ matrix.allocator.args }}
+          ARTIFACT_NAME: musl-alpine-${{ matrix.arch }}-${{ matrix.compiler }}-${{ matrix.allocator.name }}-${{ matrix.configuration.name }}
         run: |
           docker run --rm \
             --volume "$GITHUB_WORKSPACE:/src" \
@@ -60,6 +61,7 @@ jobs:
             --env MUSL_ARCH \
             --env CONFIGURE_ARGS \
             --env MALLOC_ARGS \
+            --env ARTIFACT_NAME \
             alpine:edge \
             sh -ec '
               apk add --no-cache \
@@ -102,4 +104,15 @@ jobs:
               fi
 
               grep "^PASS$" /tmp/libc-test.log
+
+              ln -sf libc.so "/tmp/musl/lib/ld-musl-$MUSL_ARCH.so.1"
+              mkdir -p dist
+              tar -czf "dist/$ARTIFACT_NAME.tar.gz" -C /tmp/musl .
             '
+
+      - name: Upload musl artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musl-alpine-${{ matrix.arch }}-${{ matrix.compiler }}-${{ matrix.allocator.name }}-${{ matrix.configuration.name }}
+          path: dist/
+          if-no-files-found: error

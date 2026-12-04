@@ -20,6 +20,9 @@ syslibdir = /lib
 MALLOC_DIR = mallocng
 WITH_ERROR = yes
 WITH_FTS = yes
+WITH_MDNSRESPONDER = no
+MDNSRESPONDER_SRC = $(srcdir)/mDNSResponder
+MDNSRESPONDER_SOCKET = /var/run/mdnsd
 SRC_DIRS = $(addprefix $(srcdir)/,src/* src/malloc/$(MALLOC_DIR) crt ldso $(COMPAT_SRC_DIRS))
 BASE_GLOBS = $(addsuffix /*.c,$(SRC_DIRS))
 ARCH_GLOBS = $(addsuffix /$(ARCH)/*.[csS],$(SRC_DIRS))
@@ -91,6 +94,29 @@ ALL_INCLUDES := $(filter-out include/error.h,$(ALL_INCLUDES))
 endif
 ifeq ($(WITH_FTS),no)
 ALL_INCLUDES := $(filter-out include/fts.h,$(ALL_INCLUDES))
+endif
+
+ifeq ($(WITH_MDNSRESPONDER),yes)
+BASE_SRCS := $(filter-out $(srcdir)/src/dnssd/dnssd_stub.c,$(BASE_SRCS))
+ALL_INCLUDES := $(sort $(ALL_INCLUDES) include/dns_sd.h)
+EMPTY_LIB_NAMES += dns_sd
+
+MDNSRESPONDER_BUILD = obj/mDNSResponder
+DNSSD_EMBED_OBJ = $(MDNSRESPONDER_BUILD)/libdns_sd_embed.o
+AOBJS := $(AOBJS) $(DNSSD_EMBED_OBJ)
+LOBJS := $(LOBJS) $(DNSSD_EMBED_OBJ)
+
+DNSSD_EMBED_CFLAGS = -nostdinc \
+	-isystem $(abspath $(srcdir)/arch/$(ARCH)) \
+	-isystem $(abspath $(srcdir)/arch/generic) \
+	-isystem $(abspath obj/include) \
+	-isystem $(abspath $(srcdir)/include) \
+	$(CPPFLAGS) $(CFLAGS_AUTO) $(CFLAGS)
+
+obj/src/dnssd/dnssd_lookup.o obj/src/dnssd/dnssd_lookup.lo: CFLAGS_ALL += -I$(MDNSRESPONDER_BUILD) -I$(MDNSRESPONDER_SRC)/mDNSShared
+obj/src/dnssd/dnssd_lookup.o obj/src/dnssd/dnssd_lookup.lo: $(MDNSRESPONDER_BUILD)/dns_sd_embed.h $(srcdir)/src/network/lookup.h
+else
+BASE_SRCS := $(filter-out $(srcdir)/src/dnssd/dnssd_lookup.c,$(BASE_SRCS))
 endif
 
 ifeq ($(WITH_LIBXCRYPT),yes)
@@ -221,6 +247,20 @@ obj/%.lo: $(srcdir)/%.S $(CONFIG_DEP)
 obj/%.lo: $(srcdir)/%.c $(GENH) $(IMPH) $(CONFIG_DEP)
 	$(CC_CMD)
 
+ifeq ($(WITH_MDNSRESPONDER),yes)
+$(DNSSD_EMBED_OBJ): $(GENH) $(CONFIG_DEP) $(wildcard $(MDNSRESPONDER_SRC)/mDNSShared/*.[ch] $(MDNSRESPONDER_SRC)/mDNSPosix/Makefile)
+	$(MAKE) -C $(abspath $(MDNSRESPONDER_SRC))/mDNSPosix os=linux embed \
+		CC="$(CC)" AR="$(AR)" \
+		NM="$(shell $(CC) -print-prog-name=nm)" \
+		OBJCOPY="$(shell $(CC) -print-prog-name=objcopy)" \
+		CFLAGS="$(DNSSD_EMBED_CFLAGS)" \
+		UDS_SERVERPATH="$(MDNSRESPONDER_SOCKET)" \
+		OBJDIR="$(abspath $(MDNSRESPONDER_BUILD))" \
+		BUILDDIR="$(abspath $(MDNSRESPONDER_BUILD))"
+
+$(MDNSRESPONDER_BUILD)/dns_sd_embed.h: $(DNSSD_EMBED_OBJ)
+endif
+
 ifeq ($(WITH_LIBXCRYPT),yes)
 
 obj/libxcrypt/build.stamp: $(GENH) $(CONFIG_DEP) $(LIBXCRYPT_SRC)/configure.ac $(LIBXCRYPT_SRC)/Makefile.am $(wildcard $(LIBXCRYPT_SRC)/lib/*.c)
@@ -291,6 +331,11 @@ $(DESTDIR)$(includedir)/crypt.h: obj/include/crypt.h
 	$(INSTALL) -D -m 644 $< $@
 else
 $(DESTDIR)$(includedir)/crypt.h: $(srcdir)/include/crypt.h
+	$(INSTALL) -D -m 644 $< $@
+endif
+
+ifeq ($(WITH_MDNSRESPONDER),yes)
+$(DESTDIR)$(includedir)/dns_sd.h: $(MDNSRESPONDER_SRC)/mDNSShared/dns_sd.h
 	$(INSTALL) -D -m 644 $< $@
 endif
 

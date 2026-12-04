@@ -41,6 +41,11 @@ Optional packages:
   --with-malloc=...       choose malloc implementation [mimalloc]
   --with-libxcrypt        use libxcrypt for password hashing [enabled]
   --without-libxcrypt     use the built-in musl crypt implementation
+  --with-mdnsresponder    resolve names and provide the DNS-SD API through the
+                          mDNSResponder daemon [enabled]
+  --without-mdnsresponder use only the built-in DNS resolver
+  --with-mdnsresponder-socket=PATH
+                          mDNSResponder daemon socket [/var/run/mdnsd]
 
 Some influential environment variables:
   CC                      C compiler command [detected]
@@ -148,6 +153,8 @@ gcc_wrapper=no
 clang_wrapper=no
 malloc_dir=mimalloc
 libxcrypt=yes
+mdnsresponder=yes
+mdnsresponder_socket=/var/run/mdnsd
 error=yes
 fts=yes
 
@@ -182,6 +189,9 @@ case "$arg" in
 --with-malloc=*) malloc_dir=${arg#*=} ;;
 --with-libxcrypt) libxcrypt=yes ;;
 --without-libxcrypt) libxcrypt=no ;;
+--with-mdnsresponder) mdnsresponder=yes ;;
+--without-mdnsresponder) mdnsresponder=no ;;
+--with-mdnsresponder-socket=*) mdnsresponder_socket=${arg#*=} ;;
 --enable-error|--enable-error=yes) error=yes ;;
 --disable-error|--enable-error=no) error=no ;;
 --enable-fts|--enable-fts=yes) fts=yes ;;
@@ -847,6 +857,8 @@ COMPAT_SRC_DIRS = compat
 WITH_ERROR = $error
 WITH_FTS = $fts
 WITH_LIBXCRYPT = $libxcrypt
+WITH_MDNSRESPONDER = $mdnsresponder
+MDNSRESPONDER_SOCKET = $mdnsresponder_socket
 EOF
 test "x$static" = xno && echo "STATIC_LIBS ="
 test "x$shared" = xno && echo "SHARED_LIBS ="

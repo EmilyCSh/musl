@@ -22,6 +22,10 @@
  * far plus this: over mDNS a missing AAAA record is often never denied. */
 #define GRACE_MS 1000
 
+/* mDNS responders delay answers to shared records (e.g. PTR) by up to 120 ms
+ * and each host answers on its own: collect until the network is quiet. */
+#define MDNS_QUIET_MS 250
+
 /* A wire-format name in text form, with every byte escaped as \DDD. */
 #define TEXT_NAME_MAX 1024
 
@@ -47,6 +51,10 @@ struct lookup {
 	int nqueries;
 	int replied;	/* the daemon reported at least one result */
 	int definite;	/* ...that was not just its own timeout */
+	int more;	/* the daemon has more results queued */
+	int collect_all;	/* wait for every mDNS responder, not just the first */
+	int multicast;	/* some result came from mDNS */
+	unsigned long last_result;
 	void (*add)(struct lookup *, struct query *, const struct record *);
 
 	/* __dnssd_lookup_name */
@@ -56,7 +64,7 @@ struct lookup {
 
 	/* __dnssd_res_send */
 	unsigned char *pkt;
-	int pktlen, pktsize, ancount, truncated;
+	int pktlen, pktsize, anstart, ancount, truncated;
 };
 
 static unsigned long now_ms(void)
@@ -76,6 +84,7 @@ static void on_result(DNSServiceRef ref, DNSServiceFlags flags,
 	struct lookup *l = q->lookup;
 
 	l->replied = 1;
+	l->more = flags & kDNSServiceFlagsMoreComing;
 	if (err != kDNSServiceErr_NoError) {
 		/* A negative answer (the daemon does not tell NXDOMAIN from
 		 * NODATA), or the daemon giving up on the name. */
@@ -85,6 +94,9 @@ static void on_result(DNSServiceRef ref, DNSServiceFlags flags,
 	}
 	if (!(flags & kDNSServiceFlagsAdd)) return;
 	l->definite = 1;
+	l->last_result = now_ms();
+	/* Unicast DNS results carry no interface. */
+	if (ifindex) l->multicast = 1;
 	if (type == q->type) q->state = ANSWERED;
 	l->add(l, q, &(struct record){
 		.name = name, .type = type, .class = class, .len = len,
@@ -120,17 +132,23 @@ static int start_queries(struct lookup *l, DNSServiceRef conn, const char *name,
 static void wait_for_answers(struct lookup *l, DNSServiceRef conn, unsigned long timeout, int cs)
 {
 	struct pollfd pfd = { .fd = DNSServiceRefSockFD(conn), .events = POLLIN };
-	unsigned long start = now_ms(), now, deadline = start + timeout;
+	unsigned long start = now_ms(), now, deadline = start + timeout, until;
 	int shortened = 0, r;
 
-	for (now = start; now < deadline && count_queries(l, PENDING); now = now_ms()) {
-		if (!shortened && count_queries(l, ANSWERED)) {
+	for (now = start; now < deadline; now = now_ms()) {
+		until = deadline;
+		if (!count_queries(l, PENDING) && !l->more) {
+			if (!l->collect_all || !l->multicast) return;
+			if (until > l->last_result + MDNS_QUIET_MS)
+				until = l->last_result + MDNS_QUIET_MS;
+			if (now >= until) return;
+		} else if (!shortened && count_queries(l, ANSWERED)) {
 			unsigned long grace = 2*(now - start) + GRACE_MS;
-			if (deadline - now > grace) deadline = now + grace;
+			if (deadline - now > grace) deadline = until = now + grace;
 			shortened = 1;
 		}
 		pthread_setcancelstate(cs, 0);
-		r = poll(&pfd, 1, deadline - now);
+		r = poll(&pfd, 1, until - now);
 		pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, 0);
 		if (r < 0 && errno != EINTR) return;
 		if (r > 0 && DNSServiceProcessResult(conn) != kDNSServiceErr_NoError) return;
@@ -284,25 +302,44 @@ static void put32(unsigned char *p, unsigned v)
 	put16(p+2, v);
 }
 
+/* Whether the uncompressed record rr (of length len) is already among the
+ * answers, ignoring the TTL. */
+static int has_answer(const struct lookup *l, const unsigned char *rr, int len)
+{
+	const unsigned char *p = l->pkt + l->anstart;
+	int i, n, size;
+
+	for (i=0; i<l->ancount; i++, p += size) {
+		for (n=0; p[n]; n += p[n]+1);
+		n++;
+		size = n + 10 + p[n+8]*256 + p[n+9];
+		if (size == len && !memcmp(p, rr, n+4) && !memcmp(p+n+8, rr+n+8, len-n-8))
+			return 1;
+	}
+	return 0;
+}
+
 static void add_answer(struct lookup *l, struct query *q, const struct record *rr)
 {
 	unsigned char owner[255], *p;
-	int n;
+	int n, len;
 
 	if (l->truncated || (n = name_to_wire(owner, rr->name)) < 0) return;
-	if (l->pktlen + n + 10 + rr->len > l->pktsize) {
+	len = n + 10 + rr->len;
+	if (l->pktlen + len > l->pktsize) {
 		l->truncated = 1;
 		return;
 	}
 	p = l->pkt + l->pktlen;
 	memcpy(p, owner, n);
-	p += n;
-	put16(p, rr->type);
-	put16(p+2, rr->class);
-	put32(p+4, rr->ttl);
-	put16(p+8, rr->len);
-	memcpy(p+10, rr->data, rr->len);
-	l->pktlen += n + 10 + rr->len;
+	put16(p+n, rr->type);
+	put16(p+n+2, rr->class);
+	put32(p+n+4, rr->ttl);
+	put16(p+n+8, rr->len);
+	memcpy(p+n+10, rr->data, rr->len);
+	/* mDNS reports the same record once per interface. */
+	if (has_answer(l, p, len)) return;
+	l->pktlen += len;
 	l->ancount++;
 }
 
@@ -358,7 +395,7 @@ static int parse_query(const unsigned char *msg, int len, char name[static TEXT_
 
 int __dnssd_res_send(const unsigned char *msg, int msglen, unsigned char *answer, int anslen)
 {
-	struct lookup l = { .nqueries = 1, .add = add_answer, .pkt = answer, .pktsize = anslen };
+	struct lookup l = { .nqueries = 1, .collect_all = 1, .add = add_answer, .pkt = answer, .pktsize = anslen };
 	struct resolvconf conf;
 	char name[TEXT_NAME_MAX];
 	int type, class, qlen;
@@ -372,7 +409,7 @@ int __dnssd_res_send(const unsigned char *msg, int msglen, unsigned char *answer
 
 	/* The reply starts as a copy of the query's header and question. */
 	memcpy(answer, msg, qlen);
-	l.pktlen = qlen;
+	l.pktlen = l.anstart = qlen;
 	l.queries[0].type = type;
 	if (run_lookup(&l, name, class, conf.timeout + 1) < 0)
 		return DNSSD_UNAVAILABLE;

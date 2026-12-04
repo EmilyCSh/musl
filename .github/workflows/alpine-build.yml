@@ -41,6 +41,15 @@ jobs:
             args: --enable-optimize=internal,malloc,string
           - name: builtin-crypt
             args: --without-libxcrypt
+          - name: no-compat
+            args: --disable-gcc-wrapper --disable-error --disable-fts --with-malloc=mimalloc --with-libxcrypt
+        exclude:
+          - allocator:
+              name: mallocng
+              args: --with-malloc=mallocng
+            configuration:
+              name: no-compat
+              args: --disable-gcc-wrapper --disable-error --disable-fts --with-malloc=mimalloc --with-libxcrypt
     steps:
       - uses: actions/checkout@v4
         with:

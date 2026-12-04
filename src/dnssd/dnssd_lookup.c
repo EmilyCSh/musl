@@ -22,6 +22,9 @@
  * far plus this: over mDNS a missing AAAA record is often never denied. */
 #define GRACE_MS 1000
 
+/* A wire-format name in text form, with every byte escaped as \DDD. */
+#define TEXT_NAME_MAX 1024
+
 enum { PENDING, ANSWERED, NO_ANSWER };
 
 struct record {
@@ -303,9 +306,42 @@ static void add_answer(struct lookup *l, struct query *q, const struct record *r
 	l->ancount++;
 }
 
+/* Convert the uncompressed wire-format name at p to the daemon's absolute text
+ * form. Dots and backslashes inside labels (common in DNS-SD instance names)
+ * must be escaped, unlike in dn_expand() output. Returns the wire length. */
+static int wire_to_text(char out[static TEXT_NAME_MAX], const unsigned char *p, const unsigned char *end)
+{
+	const unsigned char *start = p;
+	int n, c;
+
+	while (p < end && *p) {
+		/* Lengths over 63 include compression pointers. */
+		if ((n = *p++) > 63 || n >= end - p || p + n - start >= 255) return -1;
+		while (n--) {
+			c = *p++;
+			if (c == '.' || c == '\\') {
+				*out++ = '\\';
+				*out++ = c;
+			} else if (c < 0x20 || c == 0x7f) {
+				*out++ = '\\';
+				*out++ = '0' + c/100;
+				*out++ = '0' + c/10%10;
+				*out++ = '0' + c%10;
+			} else {
+				*out++ = c;
+			}
+		}
+		*out++ = '.';
+	}
+	if (p >= end) return -1;
+	if (p == start) *out++ = '.';
+	*out = 0;
+	return p + 1 - start;
+}
+
 /* Accept only a standard query with one question and no other records
  * (in particular no EDNS). Returns the length of header plus question. */
-static int parse_query(const unsigned char *msg, int len, char name[static 256], int *type, int *class)
+static int parse_query(const unsigned char *msg, int len, char name[static TEXT_NAME_MAX], int *type, int *class)
 {
 	int n;
 
@@ -313,8 +349,8 @@ static int parse_query(const unsigned char *msg, int len, char name[static 256],
 	    || msg[4] || msg[5] != 1 || msg[6] || msg[7]
 	    || msg[8] || msg[9] || msg[10] || msg[11])
 		return -1;
-	n = __dn_expand(msg, msg+len, msg+12, name, 256);
-	if (n <= 0 || 12+n+4 > len) return -1;
+	n = wire_to_text(name, msg+12, msg+len);
+	if (n < 0 || 12+n+4 > len) return -1;
 	*type = msg[12+n]*256 + msg[12+n+1];
 	*class = msg[12+n+2]*256 + msg[12+n+3];
 	return 12+n+4;
@@ -324,7 +360,7 @@ int __dnssd_res_send(const unsigned char *msg, int msglen, unsigned char *answer
 {
 	struct lookup l = { .nqueries = 1, .add = add_answer, .pkt = answer, .pktsize = anslen };
 	struct resolvconf conf;
-	char name[256], fqdn[256];
+	char name[TEXT_NAME_MAX];
 	int type, class, qlen;
 
 	qlen = parse_query(msg, msglen, name, &type, &class);
@@ -332,15 +368,13 @@ int __dnssd_res_send(const unsigned char *msg, int msglen, unsigned char *answer
 	/* Zone transfers, ANY and other classes need a real server. */
 	if (class != CLASS_IN || type == RR_OPT || (type >= 251 && type <= 255))
 		return DNSSD_UNAVAILABLE;
-	if (!*name) strcpy(fqdn, ".");
-	else if (make_absolute(fqdn, name) < 0) return DNSSD_UNAVAILABLE;
 	if (__get_resolv_conf(&conf, 0, 0) < 0) return DNSSD_UNAVAILABLE;
 
 	/* The reply starts as a copy of the query's header and question. */
 	memcpy(answer, msg, qlen);
 	l.pktlen = qlen;
 	l.queries[0].type = type;
-	if (run_lookup(&l, fqdn, class, conf.timeout + 1) < 0)
+	if (run_lookup(&l, name, class, conf.timeout + 1) < 0)
 		return DNSSD_UNAVAILABLE;
 	/* The daemon timed out: no reply, as the built-in resolver reports. */
 	if (!l.definite) return -1;
